@@ -1,0 +1,10 @@
+[project]
+name = "crud"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi[standard]>=0.140.13",
+]
+
+[tool.fastapi]
+entrypoint = "main:app"
