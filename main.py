@@ -1,15 +1,29 @@
 import logging
-from typing import Any
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Path, Query, Request, Response, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from sqlmodel import Session, delete, func, select
 
-from schemas import Task, TaskCreate, TaskUpdate
+from database import SessionDep, create_db_and_tables, engine
+from models import Task
+from schemas import TaskCreate, TaskUpdate
 
 logger = logging.getLogger(__name__)
 
-app = FastAPI()
+
+# ====================================
+# Lifespan
+# ====================================
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    create_db_and_tables()
+    seed_default_tasks()
+    yield
+
+
+app = FastAPI(lifespan=lifespan)
 
 
 # ====================================
@@ -41,26 +55,37 @@ def validation_exception_handler(request: Request, exc: RequestValidationError) 
 
 
 # ====================================
-# In Memory DB
+# Default Data
 # ====================================
-DEFAULT_TASKS: list[dict[str, Any]] = [
-    {"id": 1, "title": "Install your lane's tools", "done": True },
-    {"id": 2, "title": "Add your first endpoints", "done": True },
-    {"id": 3, "title": "Make sure your endpoints are working", "done": False }
+DEFAULT_TASKS: list[Task] = [
+    Task(title="Install your lane's tools", done=True),
+    Task(title="Add your first endpoints", done=True),
+    Task(title="Make sure your endpoints are working", done=False),
 ]
 
-tasks: list[dict[str, Any]] = [dict(t) for t in DEFAULT_TASKS]
+
+def seed_default_tasks() -> None:
+    with Session(engine) as session:
+        count = session.exec(select(func.count()).select_from(Task)).one()
+
+        if count > 0:
+            return
+
+        for task in DEFAULT_TASKS:
+            session.add(Task(title=task.title, done=task.done))
+        session.commit()
+        logger.info("Seeded %d default tasks", len(DEFAULT_TASKS))
 
 
 # ====================================
 # Root
 # ====================================
 @app.get("/", summary="Get API Metadata")
-def root() -> dict[str, Any]:
+def root() -> dict[str, str]:
     return {
         "name": "Task API",
         "version": "1.0",
-        "endpoints": ["/tasks"]
+        "endpoints": ["/tasks", "/stats", "/reset"]
     }
 
 
@@ -76,8 +101,8 @@ def health() -> dict[str, str]:
 # CRUD
 # ====================================
 @app.get("/tasks/{task_id}", summary="Retrieve a Specific Task", response_model=Task)
-def get_task(task_id: int = Path(..., gt=0)) -> dict[str, Any]:
-    task = next((t for t in tasks if t["id"] == task_id), None)
+def get_task(session: SessionDep, task_id: int = Path(..., gt=0)) -> Task:
+    task = session.get(Task, task_id)
 
     if task is None:
         raise HTTPException(
@@ -88,26 +113,24 @@ def get_task(task_id: int = Path(..., gt=0)) -> dict[str, Any]:
 
 
 @app.post("/tasks", summary="Create New Task", status_code=status.HTTP_201_CREATED, response_model=Task)
-def create_task(task: TaskCreate, response: Response) -> dict[str, Any]:
-    new_id = max((t["id"] for t in tasks), default=0) + 1
+def create_task(task_in: TaskCreate, response: Response, session: SessionDep) -> Task:
+    new_task = Task(title=task_in.title, done=False)
+    session.add(new_task)
+    session.commit()
+    session.refresh(new_task)
 
-    new_task = {
-        "id": new_id,
-        "title": task.title,
-        "done": False
-    }
-    tasks.append(new_task)
-
-    response.headers["Location"] = f"/tasks/{new_id}"
+    response.headers["Location"] = f"/tasks/{new_task.id}"
     return new_task
+
 
 @app.put("/tasks/{task_id}", summary="Update Task", response_model=Task)
 def update_task(
-    task_in: TaskUpdate, 
-    task_id: int = Path(..., gt=0)
-    ) -> dict[str, Any]:
+    session: SessionDep,
+    task_in: TaskUpdate,
+    task_id: int = Path(..., gt=0),
+) -> Task:
 
-    task = next((t for t in tasks if t["id"] == task_id), None)
+    task = session.get(Task, task_id)
 
     if task is None:
         raise HTTPException(
@@ -116,25 +139,30 @@ def update_task(
         )
 
     update_data = task_in.model_dump(exclude_unset=True)
-    task.update(update_data)
+    task.sqlmodel_update(update_data)
+    session.add(task)
+    session.commit()
+    session.refresh(task)
 
     return task
 
 
 @app.delete("/tasks/{task_id}", summary="Delete Task", status_code=status.HTTP_204_NO_CONTENT)
 def delete_task(
-    task_id: int = Path(..., gt=0)
-    ) -> None:
-    
-    task = next((t for t in tasks if t["id"] == task_id), None)
-    
+    session: SessionDep,
+    task_id: int = Path(..., gt=0),
+) -> None:
+
+    task = session.get(Task, task_id)
+
     if task is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Task {task_id} doesn't exist"
         )
-        
-    tasks.remove(task)
+
+    session.delete(task)
+    session.commit()
     return None
 
 
@@ -143,32 +171,42 @@ def delete_task(
 # ====================================
 @app.get("/tasks", summary="List Tasks with optional filtering and search", response_model=list[Task])
 def list_tasks(
+    session: SessionDep,
     done: bool | None = None,
     search: str | None = Query(None, min_length=1),
     limit: int = Query(10, ge=1, le=100),
-    offset: int = Query(0, ge=0)
-    ) -> list[dict[str, Any]]:
+    offset: int = Query(0, ge=0),
+) -> list[Task]:
 
-    filtered_tasks = tasks
+    stmt = select(Task)
 
     if done is not None:
-        filtered_tasks = [t for t in filtered_tasks if t["done"] == done]
+        stmt = stmt.where(Task.done == done)
 
     if search is not None:
-        search_term = search.lower()
-        filtered_tasks = [t for t in filtered_tasks if search_term in t["title"].lower()]
+        stmt = stmt.where(Task.title.ilike(f"%{search}%"))
 
-    return filtered_tasks[offset : offset + limit]
+    stmt = stmt.offset(offset).limit(limit)
+
+    return list(session.exec(stmt).all())
 
 
 @app.get("/stats", summary="Get Task Statistics")
-def get_stats() -> dict[str, int]:
-    total = len(tasks)
-    done = sum(1 for t in tasks if t["done"])
+def get_stats(session: SessionDep) -> dict[str, int]:
+    total = session.exec(select(func.count()).select_from(Task)).one()
+    done = session.exec(
+        select(func.count()).select_from(Task).where(Task.done == True)
+    ).one()
     return {"total": total, "done": done, "open": total - done}
 
+
 @app.post("/reset", summary="Restore Default Tasks", response_model=list[Task])
-def reset_tasks() -> list[dict[str, Any]]:
-    tasks.clear()
-    tasks.extend(dict(t) for t in DEFAULT_TASKS)
-    return tasks
+def reset_tasks(session: SessionDep) -> list[Task]:
+    session.exec(delete(Task))
+    session.commit()
+
+    for task in DEFAULT_TASKS:
+        session.add(Task(title=task.title, done=task.done))
+    session.commit()
+
+    return list(session.exec(select(Task).order_by(Task.id)).all())

@@ -1,12 +1,5 @@
 from pydantic import BaseModel, Field, ConfigDict, model_validator
 
-class Task(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
-    id: int = Field(..., gt=0)
-    title: str
-    done: bool
-
 class TaskCreate(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True, extra='forbid')
     title: str = Field(..., min_length=1, max_length=100)
