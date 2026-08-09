@@ -1,14 +1,14 @@
 # Task Management API
 
 ## What This Is
-An in-memory RESTful API built with FastAPI and Python. Designed with a clean architecture approach, this microservice enforces data validation via Pydantic V2 and features centralized exception handling. It provides a reliable foundation for task tracking, ready for frontend integration.
+A RESTful API built with FastAPI and Python, persisted with SQLite via SQLModel. Designed with a clean architecture approach, this microservice enforces data validation via Pydantic V2 and features centralized exception handling. It provides a reliable foundation for task tracking, ready for frontend integration.
 
 ## How to Install & Run
 Run the following compound command in your terminal to install the necessary dependencies and spin up the ASGI server with live reloading:
 
-`pip install fastapi uvicorn pydantic && uvicorn main:app --reload`
+`pip install fastapi uvicorn pydantic sqlmodel && uvicorn main:app --reload`
 
-*(The server will start instantly at `http://localhost:8000`)*
+*(The server will start instantly at `http://localhost:8000`. The SQLite database `tasks.db` and its tables are created automatically on startup.)*
 
 ## API Endpoints
 
@@ -56,11 +56,6 @@ curl 'http://localhost:8000/tasks?limit=2&offset=2'
 curl -X 'POST' 'http://localhost:8000/reset'
 ```
 
-### Bug Fixes
-- **Duplicate route removed**: there were two `GET /tasks` handlers and the first one shadowed the search endpoint, causing search to return all tasks. They are now merged into a single endpoint.
-- **`POST /tasks` now persists**: newly created tasks are appended to the in-memory database (previously they were returned but never stored).
-- **Create is fixed after reset**: `POST /tasks` correctly reuses `max(id) + 1`, so no ID collisions after a reset.
-
 ### API Improvements
 - **Response models**: endpoints now declare Pydantic response models (`Task`), so the OpenAPI schema (`/docs`) documents the exact response shape.
 - **Consistent error format**: all errors (including 422 validation errors) now return `{"error": "..."}` via centralized exception handlers.
@@ -69,7 +64,14 @@ curl -X 'POST' 'http://localhost:8000/reset'
 - **Typed annotations**: all handlers use explicit return types and modern `str | None` syntax.
 - **Module logger**: centralized logging uses a module-level logger instead of the root logger.
 
-> **Note:** Data is stored **in memory only**. Any tasks created/edited/deleted are lost when the server restarts; `tasks` is re-initialized from the default example data.
+### Project Layout
+- `main.py` — FastAPI app, routes, exception handlers
+- `models.py` — SQLModel `Task` table definition
+- `database.py` — SQLite engine, session dependency, table creation
+- `schemas.py` — Pydantic request/response DTOs (`TaskCreate`, `TaskUpdate`)
+
+### Persistence
+Data is stored in the SQLite database `tasks.db`. Unlike the previous in-memory list, created/edited tasks survive server restarts. Reset the data anytime with `POST /reset`.
 
 ## Example Request & Output
 Creating a new task featuring strict whitespace sanitization and validation.
