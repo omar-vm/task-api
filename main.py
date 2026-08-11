@@ -4,7 +4,8 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, Path, Query, Request, Response, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from sqlmodel import Session, delete, func, select
+from sqlalchemy import text
+from sqlmodel import Session
 
 from database import SessionDep, create_db_and_tables, engine
 from models import Task
@@ -66,13 +67,16 @@ DEFAULT_TASKS: list[Task] = [
 
 def seed_default_tasks() -> None:
     with Session(engine) as session:
-        count = session.exec(select(func.count()).select_from(Task)).one()
+        count = session.exec(text("SELECT COUNT(*) FROM tasks")).one()[0]
 
         if count > 0:
             return
 
         for task in DEFAULT_TASKS:
-            session.add(Task(title=task.title, done=task.done))
+            session.exec(
+                text("INSERT INTO tasks (title, done) VALUES (:title, :done)"),
+                params={"title": task.title, "done": task.done},
+            )
         session.commit()
         logger.info("Seeded %d default tasks", len(DEFAULT_TASKS))
 
@@ -102,22 +106,27 @@ def health() -> dict[str, str]:
 # ====================================
 @app.get("/tasks/{task_id}", summary="Retrieve a Specific Task", response_model=Task)
 def get_task(session: SessionDep, task_id: int = Path(..., gt=0)) -> Task:
-    task = session.get(Task, task_id)
+    row = session.exec(
+        text("SELECT * FROM tasks WHERE id = :id"), params={"id": task_id}
+    ).mappings().first()
 
-    if task is None:
+    if row is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Task {task_id} not found"
         )
-    return task
+    return Task(**{**row, "done": bool(row["done"])})
 
 
 @app.post("/tasks", summary="Create New Task", status_code=status.HTTP_201_CREATED, response_model=Task)
 def create_task(task_in: TaskCreate, response: Response, session: SessionDep) -> Task:
-    new_task = Task(title=task_in.title, done=False)
-    session.add(new_task)
+    new_id = session.exec(
+        text("INSERT INTO tasks (title, done) VALUES (:title, :done) RETURNING id"),
+        params={"title": task_in.title, "done": False},
+    ).one()[0]
     session.commit()
-    session.refresh(new_task)
+
+    new_task = Task(id=new_id, title=task_in.title, done=False)
 
     response.headers["Location"] = f"/tasks/{new_task.id}"
     return new_task
@@ -130,21 +139,23 @@ def update_task(
     task_id: int = Path(..., gt=0),
 ) -> Task:
 
-    task = session.get(Task, task_id)
+    update_data = task_in.model_dump(exclude_unset=True)
 
-    if task is None:
+    set_clause = ", ".join(f"{column} = :{column}" for column in update_data)
+
+    row = session.exec(
+        text(f"UPDATE tasks SET {set_clause} WHERE id = :id RETURNING *"),
+        params={**update_data, "id": task_id},
+    ).mappings().first()
+
+    if row is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Task {task_id} not found"
         )
 
-    update_data = task_in.model_dump(exclude_unset=True)
-    task.sqlmodel_update(update_data)
-    session.add(task)
     session.commit()
-    session.refresh(task)
-
-    return task
+    return Task(**{**row, "done": bool(row["done"])})
 
 
 @app.delete("/tasks/{task_id}", summary="Delete Task", status_code=status.HTTP_204_NO_CONTENT)
@@ -153,15 +164,17 @@ def delete_task(
     task_id: int = Path(..., gt=0),
 ) -> None:
 
-    task = session.get(Task, task_id)
+    deleted = session.exec(
+        text("DELETE FROM tasks WHERE id = :id RETURNING id"),
+        params={"id": task_id},
+    ).mappings().first()
 
-    if task is None:
+    if deleted is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Task {task_id} doesn't exist"
         )
 
-    session.delete(task)
     session.commit()
     return None
 
@@ -178,35 +191,43 @@ def list_tasks(
     offset: int = Query(0, ge=0),
 ) -> list[Task]:
 
-    stmt = select(Task)
+    sql = "SELECT * FROM tasks"
+    params: dict[str, object] = {}
 
     if done is not None:
-        stmt = stmt.where(Task.done == done)
+        sql += " WHERE done = :done"
+        params["done"] = done
 
     if search is not None:
-        stmt = stmt.where(Task.title.ilike(f"%{search}%"))
+        sql += (" AND " if done is not None else " WHERE ") + "title LIKE :search"
+        params["search"] = f"%{search}%"
 
-    stmt = stmt.offset(offset).limit(limit)
+    sql += " LIMIT :limit OFFSET :offset"
+    params["limit"] = limit
+    params["offset"] = offset
 
-    return list(session.exec(stmt).all())
+    rows = session.exec(text(sql), params=params).mappings().all()
+    return [Task(**{**row, "done": bool(row["done"])}) for row in rows]
+
 
 
 @app.get("/stats", summary="Get Task Statistics")
 def get_stats(session: SessionDep) -> dict[str, int]:
-    total = session.exec(select(func.count()).select_from(Task)).one()
-    done = session.exec(
-        select(func.count()).select_from(Task).where(Task.done == True)
-    ).one()
+    total = session.exec(text("SELECT COUNT(*) FROM tasks")).one()[0]
+    done = session.exec(text("SELECT COUNT(*) FROM tasks WHERE done = 1")).one()[0]
     return {"total": total, "done": done, "open": total - done}
 
 
 @app.post("/reset", summary="Restore Default Tasks", response_model=list[Task])
 def reset_tasks(session: SessionDep) -> list[Task]:
-    session.exec(delete(Task))
-    session.commit()
+    session.exec(text("DELETE FROM tasks"))
 
     for task in DEFAULT_TASKS:
-        session.add(Task(title=task.title, done=task.done))
+        session.exec(
+            text("INSERT INTO tasks (title, done) VALUES (:title, :done)"),
+            params={"title": task.title, "done": task.done},
+        )
     session.commit()
 
-    return list(session.exec(select(Task).order_by(Task.id)).all())
+    rows = session.exec(text("SELECT * FROM tasks ORDER BY id")).mappings().all()
+    return [Task(**{**row, "done": bool(row["done"])}) for row in rows]
