@@ -10,10 +10,10 @@ The real database runs as its own program in a container. Run Postgres in one co
 
 ```bash
 docker run --name taskdb -e POSTGRES_PASSWORD=dev -e POSTGRES_DB=tasks \
-  -p 5432:5432 -v taskdata:/var/lib/postgresql/data -d postgres
+  -p 5432:5432 -v taskdata:/var/lib/postgresql/data -d postgres:17
 ```
 
-This runs the official `postgres` image, names the container `taskdb`, sets the password (`dev`) and a database called `tasks`, maps port `5432` to your machine, and mounts a named volume (`taskdata`) for the data so it survives container restarts.
+This runs the official `postgres:17` image, names the container `taskdb`, sets the password (`dev`) and a database called `tasks`, maps port `5432` to your machine, and mounts a named volume (`taskdata`) for the data so it survives container restarts. The image is pinned to `17` because Postgres 18 changed its data directory layout and rejects this mount.
 
 > The password `dev` is a local development-only secret — real secrets belong in `.env` (which is git-ignored), never in code or READMEs.
 
@@ -36,6 +36,18 @@ One command installs dependencies and starts the server with live reloading:
 *(Or, if you prefer `pip`: `pip install fastapi[standard] sqlmodel psycopg[binary] && uvicorn main:app --reload`.)*
 
 The app reads the database connection from the `DATABASE_URL` environment variable (defaults to `postgresql+psycopg://postgres:dev@localhost:5432/tasks`). The server starts instantly at `http://localhost:8000`. On startup the `tasks` table (`id serial primary key, title text, done boolean`) is created if it doesn't exist, and the 3 default example tasks are seeded only if the table is empty — the same first-run rule as before — no manual setup required.
+
+### 3. Alternative: One Command for the Whole Stack
+Build the API image and start both services (`api` + `db`) with Docker Compose:
+
+```bash
+docker compose up --build
+```
+
+- Inside the compose network the app reaches the database by the service name `db`, not `localhost`: `DATABASE_URL=postgresql+psycopg://postgres:dev@db:5432/tasks`.
+- The `db` service uses a healthcheck (`pg_isready`), so the API waits until Postgres is ready before starting.
+- Data persists in the named volume `taskdata` across `docker compose down` / `up`.
+- If the hand-run container from Step 1 is still up, stop it first (`docker stop taskdb`) so port 5432 is free.
 
 ## API Endpoints
 
@@ -102,6 +114,9 @@ curl -X 'POST' 'http://localhost:8000/reset'
 - `models.py` — SQLModel `Task` table definition
 - `database.py` — PostgreSQL engine (from `DATABASE_URL`), session dependency, table creation
 - `schemas.py` — Pydantic request/response DTOs (`TaskCreate`, `TaskUpdate`)
+- `Dockerfile` — API image (python:3.12-slim + uvicorn on port 8000)
+- `compose.yaml` — full stack in one command: `api` + `db` (postgres:17) with healthcheck and named volume
+- `.dockerignore` — keeps secrets (`.env`) and local files out of the image
 
 ### Persistence
 Data is stored in PostgreSQL in the `tasks` database, in a single table named **`tasks`** (`id serial primary key, title text, done boolean` — the model sets `__tablename__ = "tasks"` explicitly). The connection string comes from the `DATABASE_URL` env var. The table is created automatically on startup via `create_all()` (only if it doesn't exist), and the 3 default example tasks are seeded if the table is empty.

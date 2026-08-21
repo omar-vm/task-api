@@ -85,7 +85,7 @@ def seed_default_tasks() -> None:
 # Root
 # ====================================
 @app.get("/", summary="Get API Metadata")
-def root() -> dict[str, str]:
+def root() -> dict[str, str | list[str]]:
     return {
         "name": "Task API",
         "version": "1.0",
