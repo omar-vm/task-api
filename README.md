@@ -3,6 +3,19 @@
 ## What This Is
 A RESTful API built with FastAPI and Python, persisted with PostgreSQL (running in Docker) via SQLModel. Designed with a clean architecture approach, this microservice enforces data validation via Pydantic V2 and features centralized exception handling. It provides a reliable foundation for task tracking, ready for frontend integration.
 
+## Environment Variables
+Copy the example file and adjust if needed:
+
+```bash
+cp .env.example .env
+```
+
+| Variable | Default (from `.env.example`) | Purpose |
+| :--- | :--- | :--- |
+| `DATABASE_URL` | `postgresql+psycopg://postgres:dev@localhost:5432/tasks` | PostgreSQL connection string |
+
+`.env` is git-ignored — never commit real credentials. When running via Docker Compose you don't need to edit anything: compose injects `DATABASE_URL` pointing at the `db` service (`postgresql+psycopg://postgres:dev@db:5432/tasks`). The `.env` file matters when running the API locally outside Docker.
+
 ## How to Install & Run
 
 ### 1. Start PostgreSQL in Docker
@@ -122,6 +135,15 @@ curl -X 'POST' 'http://localhost:8000/reset'
 Data is stored in PostgreSQL in the `tasks` database, in a single table named **`tasks`** (`id serial primary key, title text, done boolean` — the model sets `__tablename__ = "tasks"` explicitly). The connection string comes from the `DATABASE_URL` env var. The table is created automatically on startup via `create_all()` (only if it doesn't exist), and the 3 default example tasks are seeded if the table is empty.
 
 The Postgres data lives in the named Docker volume `taskdata`, so it survives container restarts. Reset the data anytime with `POST /reset`.
+
+### The data in the database
+`psql` inside the `db` container shows the table and its rows:
+
+```bash
+docker compose exec db psql -U postgres -d tasks -c '\dt' -c 'SELECT id, title, done FROM tasks ORDER BY id;'
+```
+
+![Tasks table in PostgreSQL](./assets/db_screenshot.png)
 
 > Note: `create_all()` only creates missing tables — it never drops or renames old ones. If you previously ran a version without the explicit `__tablename__`, an orphaned `task` table may exist in your database; it is unused and can be removed with `DROP TABLE task;`.
 
