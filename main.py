@@ -50,7 +50,7 @@ def validation_exception_handler(request: Request, exc: RequestValidationError) 
     logger.warning(f"Validation error {status.HTTP_422_UNPROCESSABLE_ENTITY} en {request.url.path}: {errors}")
 
     return JSONResponse(
-        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        status_code=status.HTTP_400_BAD_REQUEST,
         content={"error": errors},
     )
 
