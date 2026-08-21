@@ -113,7 +113,7 @@ def get_task(session: SessionDep, task_id: int = Path(..., gt=0)) -> Task:
     if row is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Task {task_id} not found"
+            detail=f"Task not found"
         )
     return Task(**{**row, "done": bool(row["done"])})
 
