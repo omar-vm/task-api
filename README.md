@@ -20,7 +20,7 @@ This runs the official `postgres` image, names the container `taskdb`, sets the 
 Look inside the container:
 
 ```bash
-docker ps                      # confirm the container is running
+docker ps                       # confirm the container is running
 docker exec -it taskdb psql -U postgres -d tasks   # open a SQL prompt inside the container
 ```
 
