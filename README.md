@@ -1,18 +1,41 @@
 # Task Management API
 
 ## What This Is
-A RESTful API built with FastAPI and Python, persisted with SQLite via SQLModel. Designed with a clean architecture approach, this microservice enforces data validation via Pydantic V2 and features centralized exception handling. It provides a reliable foundation for task tracking, ready for frontend integration.
+A RESTful API built with FastAPI and Python, persisted with PostgreSQL (running in Docker) via SQLModel. Designed with a clean architecture approach, this microservice enforces data validation via Pydantic V2 and features centralized exception handling. It provides a reliable foundation for task tracking, ready for frontend integration.
 
 ## How to Install & Run
+
+### 1. Start PostgreSQL in Docker
+The real database runs as its own program in a container. Run Postgres in one command, with a named volume so its data persists:
+
+```bash
+docker run --name taskdb -e POSTGRES_PASSWORD=dev -e POSTGRES_DB=tasks \
+  -p 5432:5432 -v taskdata:/var/lib/postgresql/data -d postgres
+```
+
+This runs the official `postgres` image, names the container `taskdb`, sets the password (`dev`) and a database called `tasks`, maps port `5432` to your machine, and mounts a named volume (`taskdata`) for the data so it survives container restarts.
+
+> The password `dev` is a local development-only secret — real secrets belong in `.env` (which is git-ignored), never in code or READMEs.
+
+Look inside the container:
+
+```bash
+docker ps                      # confirm the container is running
+docker exec -it taskdb psql -U postgres -d tasks   # open a SQL prompt inside the container
+```
+
+Inside `psql`, type `\dt` (list tables — none yet) and then `\q` to quit.
+
+**Checkpoint:** `docker ps` shows a running Postgres container, and `docker exec -it taskdb psql -U postgres -d tasks` opens a SQL prompt. You now have a real database server on `localhost:5432`.
+
+### 2. Run the API
 One command installs dependencies and starts the server with live reloading:
 
 `uv sync && uvicorn main:app --reload`
 
-*(Or, if you prefer `pip`: `pip install fastapi[standard] sqlmodel && uvicorn main:app --reload`.)*
+*(Or, if you prefer `pip`: `pip install fastapi[standard] sqlmodel psycopg[binary] && uvicorn main:app --reload`.)*
 
-The server starts instantly at `http://localhost:8000`. The SQLite database `tasks.db` and its `tasks` table are created automatically on startup, and the 3 default example tasks are seeded the first time it runs — no manual setup required.
-
-**Checkpoint:** on a clean clone (or after deleting `tasks.db` and restarting), that one command starts the server, creates `tasks.db` automatically, and `GET /tasks` returns the three example tasks.
+The app reads the database connection from the `DATABASE_URL` environment variable (defaults to `postgresql+psycopg://postgres:dev@localhost:5432/tasks`). The server starts instantly at `http://localhost:8000`. On startup the `tasks` table (`id serial primary key, title text, done boolean`) is created if it doesn't exist, and the 3 default example tasks are seeded only if the table is empty — the same first-run rule as before — no manual setup required.
 
 ## API Endpoints
 
@@ -47,23 +70,24 @@ curl 'http://localhost:8000/tasks?limit=2&offset=2'
 ```
 
 ### Statistics
-`GET /stats` returns counts computed from the SQLite database:
+`GET /stats` returns counts computed from the PostgreSQL database:
 
 ```json
 {"total": 7, "done": 3, "open": 4}
 ```
 
 ### Reset
-`POST /reset` wipes the SQLite database and restores the 3 default example tasks:
+`POST /reset` wipes the PostgreSQL database and restores the 3 default example tasks:
 
 ```bash
 curl -X 'POST' 'http://localhost:8000/reset'
 ```
 
-### Why SQLite?
-- **Single file**: the entire database lives in one portable file (`tasks.db`) — no server daemon to install or configure.
-- **Zero setup**: the table is created automatically on startup, so a fresh clone runs with no manual provisioning.
-- **Survives restarts**: unlike an in-memory store, data persists across server restarts.
+### Why PostgreSQL in Docker?
+- **A real database server**: the data lives in Postgres running on `localhost:5432` (Docker container `taskdb`), not just a file.
+- **Persists across restarts**: a named volume (`taskdata`) keeps the data even if the container is removed.
+- **Same first-run rule**: the `tasks` table is created if missing and seeded with the 3 default tasks only when empty.
+- **Zero manual provisioning**: `uv sync && uvicorn main:app --reload` + the Postgres container from Step 1 is all you need — no manual setup.
 
 ### API Improvements
 - **Response models**: endpoints now declare Pydantic response models (`Task`), so the OpenAPI schema (`/docs`) documents the exact response shape.
@@ -76,13 +100,13 @@ curl -X 'POST' 'http://localhost:8000/reset'
 ### Project Layout
 - `main.py` — FastAPI app, routes, exception handlers
 - `models.py` — SQLModel `Task` table definition
-- `database.py` — SQLite engine, session dependency, table creation
+- `database.py` — PostgreSQL engine (from `DATABASE_URL`), session dependency, table creation
 - `schemas.py` — Pydantic request/response DTOs (`TaskCreate`, `TaskUpdate`)
 
 ### Persistence
-Data is stored in the SQLite database `tasks.db` in the project root, in a single table named **`tasks`** (the model sets `__tablename__ = "tasks"` explicitly). The file is created automatically on startup via `create_all()`, and the 3 default example tasks are seeded if the table is empty.
+Data is stored in PostgreSQL in the `tasks` database, in a single table named **`tasks`** (`id serial primary key, title text, done boolean` — the model sets `__tablename__ = "tasks"` explicitly). The connection string comes from the `DATABASE_URL` env var. The table is created automatically on startup via `create_all()` (only if it doesn't exist), and the 3 default example tasks are seeded if the table is empty.
 
-Because `tasks.db` is git-ignored (`*.db`), it is never committed — every clone starts fresh and regenerates its own database the first time it runs. Unlike a previous in-memory-list version, created/edited tasks survive server restarts. Reset the data anytime with `POST /reset`.
+The Postgres data lives in the named Docker volume `taskdata`, so it survives container restarts. Reset the data anytime with `POST /reset`.
 
 > Note: `create_all()` only creates missing tables — it never drops or renames old ones. If you previously ran a version without the explicit `__tablename__`, an orphaned `task` table may exist in your database; it is unused and can be removed with `DROP TABLE task;`.
 
@@ -93,12 +117,18 @@ The API runs plain SQL via SQLAlchemy's `text()`. A simple query that lists all 
 SELECT id, title, done FROM tasks ORDER BY id;
 ```
 
-Running it in DB Browser for SQLite shows the three seeded tasks:
+Running it inside the container shows the three seeded tasks (`t` = true, `f` = false):
+
+```bash
+docker exec taskdb psql -U postgres -d tasks -c 'SELECT id, title, done FROM tasks ORDER BY id;'
+```
 
 ```
-1 | Install your lane's tools       | 1
-2 | Add your first endpoints        | 1
-3 | Make sure your endpoints work   | 0
+ id |             title              | done
+----+--------------------------------+------
+  1 | Install your lane's tools      | t
+  2 | Add your first endpoints       | t
+  3 | Make sure your endpoints work  | f
 ```
 
 
@@ -130,12 +160,25 @@ content-type: application/json
 
 ## Troubleshooting
 
-### Changes made in DB Browser for SQLite don't show up in the API
-SQLite allows only one writer at a time. If you edit or delete a row in DB Browser's **Browse Data** tab and the change doesn't appear when you query the API, the change was most likely **not committed**:
+### Container is running but the API can't connect
+You'll see a connection-refused error on startup. Check the container is up (`docker ps`) and the port is mapped:
 
-- In DB Browser, click **Write Changes** (the green checkmark) or press **F9** to commit.
-- Until it's committed, DB Browser holds the transaction open (you'll see a `tasks.db-journal` file appear next to `tasks.db`), which also blocks the server and any other tool from writing to the database (`database is locked` errors).
-- A common sign: the row looks deleted in DB Browser, but the API still returns it.
+```bash
+docker ps
+docker exec taskdb pg_isready -h localhost -p 5432
+```
+
+If `DATABASE_URL` is set in your environment (or `.env`), make sure the host, port, user, password and database name match the container (`postgres:dev@localhost:5432/tasks`).
+
+### Reset PostgreSQL data
+To wipe the database and start fresh, drop and recreate the container and its volume:
+
+```bash
+docker rm -f taskdb
+docker volume rm taskdata
+```
+
+Then re-run the `docker run` command from Step 1. The API seeds the 3 default tasks again on its next startup (or reset anytime with `POST /reset`).
 
 ## Interactive Documentation
 Navigate to `/docs` in your browser to interact with the endpoints via the OpenAPI schema.

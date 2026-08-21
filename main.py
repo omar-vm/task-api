@@ -214,7 +214,7 @@ def list_tasks(
 @app.get("/stats", summary="Get Task Statistics")
 def get_stats(session: SessionDep) -> dict[str, int]:
     total = session.exec(text("SELECT COUNT(*) FROM tasks")).one()[0]
-    done = session.exec(text("SELECT COUNT(*) FROM tasks WHERE done = 1")).one()[0]
+    done = session.exec(text("SELECT COUNT(*) FROM tasks WHERE done")).one()[0]
     return {"total": total, "done": done, "open": total - done}
 
 
