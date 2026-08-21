@@ -147,29 +147,6 @@ docker compose exec db psql -U postgres -d tasks -c '\dt' -c 'SELECT id, title, 
 
 > Note: `create_all()` only creates missing tables — it never drops or renames old ones. If you previously ran a version without the explicit `__tablename__`, an orphaned `task` table may exist in your database; it is unused and can be removed with `DROP TABLE task;`.
 
-### Example SQL
-The API runs plain SQL via SQLAlchemy's `text()`. A simple query that lists all tasks in the database:
-
-```sql
-SELECT id, title, done FROM tasks ORDER BY id;
-```
-
-Running it inside the container shows the three seeded tasks (`t` = true, `f` = false):
-
-```bash
-docker exec taskdb psql -U postgres -d tasks -c 'SELECT id, title, done FROM tasks ORDER BY id;'
-```
-
-```
- id |             title              | done
-----+--------------------------------+------
-  1 | Install your lane's tools      | t
-  2 | Add your first endpoints       | t
-  3 | Make sure your endpoints work  | f
-```
-
-
-
 ## Example Request & Output
 Creating a new task featuring strict whitespace sanitization and validation.
 
@@ -205,7 +182,14 @@ docker ps
 docker exec taskdb pg_isready -h localhost -p 5432
 ```
 
-If `DATABASE_URL` is set in your environment (or `.env`), make sure the host, port, user, password and database name match the container (`postgres:dev@localhost:5432/tasks`).
+With Docker Compose, check both services instead:
+
+```bash
+docker compose ps
+docker compose exec db pg_isready -U postgres
+```
+
+If `DATABASE_URL` is set in your environment (or `.env`), make sure the host, port, user, password and database name match the container (`postgres:dev@localhost:5432/tasks`, or `db` as host inside the compose network).
 
 ### Reset PostgreSQL data
 To wipe the database and start fresh, drop and recreate the container and its volume:
@@ -215,9 +199,17 @@ docker rm -f taskdb
 docker volume rm taskdata
 ```
 
-Then re-run the `docker run` command from Step 1. The API seeds the 3 default tasks again on its next startup (or reset anytime with `POST /reset`).
+With Docker Compose (the volume is named `<project>_taskdata`, e.g. `crud_taskdata`):
+
+```bash
+docker compose down
+docker volume rm crud_taskdata
+docker compose up --build
+```
+
+Then re-run the `docker run` command from Step 1 if you use the manual flow. The API seeds the 3 default tasks again on its next startup (or reset anytime with `POST /reset`).
 
 ## Interactive Documentation
 Navigate to `/docs` in your browser to interact with the endpoints via the OpenAPI schema.
 
-![Swagger Docs](<./assets/swagger_screenshot.png>)
+![Swagger Docs](./assets/swagger_screenshot.png)
