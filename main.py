@@ -1,136 +1,65 @@
 import logging
-from contextlib import asynccontextmanager
-
-from fastapi import FastAPI, HTTPException, Path, Query, Request, Response, status
+from fastapi import FastAPI, HTTPException, Path, Query, Response, status, Depends
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
-from sqlalchemy import text
-from sqlmodel import Session
+from sqlmodel import select, func, delete 
 
-from database import SessionDep, create_db_and_tables, engine
+from database import SessionDep, supabase
 from models import Task
-from schemas import TaskCreate, TaskUpdate
+from schemas import TaskCreate, TaskUpdate, UserSignUp, UserLogIn
+
+from core import lifespan, DEFAULT_TASKS
+from exceptions import custom_http_exception_handler, validation_exception_handler
+from security import get_current_user
+
+from gotrue.errors import AuthApiError
 
 logger = logging.getLogger(__name__)
 
-
 # ====================================
-# Lifespan
+# App Init & Exception Registration
 # ====================================
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    create_db_and_tables()
-    seed_default_tasks()
-    yield
-
-
 app = FastAPI(lifespan=lifespan)
 
-
-# ====================================
-# Exception handlers
-# ====================================
-@app.exception_handler(HTTPException)
-def custom_http_exception_handler(request: Request, exc: HTTPException) -> JSONResponse:
-    logger.warning(f"Error {exc.status_code} en {request.url.path}: {exc.detail}")
-
-    return JSONResponse(
-        status_code=exc.status_code,
-        content={"error": exc.detail},
-        headers=exc.headers,
-    )
-
-
-@app.exception_handler(RequestValidationError)
-def validation_exception_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
-    errors = "; ".join(
-        f"{'.'.join(str(part) for part in err['loc'])}: {err['msg']}"
-        for err in exc.errors()
-    )
-    logger.warning(f"Validation error {status.HTTP_422_UNPROCESSABLE_ENTITY} en {request.url.path}: {errors}")
-
-    return JSONResponse(
-        status_code=status.HTTP_400_BAD_REQUEST,
-        content={"error": errors},
-    )
+app.add_exception_handler(HTTPException, custom_http_exception_handler)
+app.add_exception_handler(RequestValidationError, validation_exception_handler)
 
 
 # ====================================
-# Default Data
-# ====================================
-DEFAULT_TASKS: list[Task] = [
-    Task(title="Install your lane's tools", done=True),
-    Task(title="Add your first endpoints", done=True),
-    Task(title="Make sure your endpoints are working", done=False),
-]
-
-
-def seed_default_tasks() -> None:
-    with Session(engine) as session:
-        count = session.exec(text("SELECT COUNT(*) FROM tasks")).one()[0]
-
-        if count > 0:
-            return
-
-        for task in DEFAULT_TASKS:
-            session.exec(
-                text("INSERT INTO tasks (title, done) VALUES (:title, :done)"),
-                params={"title": task.title, "done": task.done},
-            )
-        session.commit()
-        logger.info("Seeded %d default tasks", len(DEFAULT_TASKS))
-
-
-# ====================================
-# Root
+# Root & Health Check
 # ====================================
 @app.get("/", summary="Get API Metadata")
 def root() -> dict[str, str | list[str]]:
     return {
         "name": "Task API",
         "version": "1.0",
-        "endpoints": ["/tasks", "/stats", "/reset"]
+        "endpoints": ["/tasks", "/stats", "/reset", "/auth/login", "/auth/signup"]
     }
 
-
-# ====================================
-# Server Health Check
-# ====================================
 @app.get("/health", summary="Server Health Check")
 def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
 # ====================================
-# CRUD
+# CRUD Endpoints
 # ====================================
 @app.get("/tasks/{task_id}", summary="Retrieve a Specific Task", response_model=Task)
 def get_task(session: SessionDep, task_id: int = Path(..., gt=0)) -> Task:
-    row = session.exec(
-        text("SELECT * FROM tasks WHERE id = :id"), params={"id": task_id}
-    ).mappings().first()
-
-    if row is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Task not found"
-        )
-    return Task(**{**row, "done": bool(row["done"])})
-
+    task = session.get(Task, task_id)
+    if not task:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
+    return task
 
 @app.post("/tasks", summary="Create New Task", status_code=status.HTTP_201_CREATED, response_model=Task)
 def create_task(task_in: TaskCreate, response: Response, session: SessionDep) -> Task:
-    new_id = session.exec(
-        text("INSERT INTO tasks (title, done) VALUES (:title, :done) RETURNING id"),
-        params={"title": task_in.title, "done": False},
-    ).one()[0]
-    session.commit()
+    new_task = Task(title=task_in.title, done=False)
 
-    new_task = Task(id=new_id, title=task_in.title, done=False)
+    session.add(new_task)
+    session.commit()
+    session.refresh(new_task)
 
     response.headers["Location"] = f"/tasks/{new_task.id}"
     return new_task
-
 
 @app.put("/tasks/{task_id}", summary="Update Task", response_model=Task)
 def update_task(
@@ -138,45 +67,27 @@ def update_task(
     task_in: TaskUpdate,
     task_id: int = Path(..., gt=0),
 ) -> Task:
+    db_task = session.get(Task, task_id)
+    if not db_task:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found.")
 
     update_data = task_in.model_dump(exclude_unset=True)
+    for key, value in update_data.items():
+        setattr(db_task, key, value)
 
-    set_clause = ", ".join(f"{column} = :{column}" for column in update_data)
-
-    row = session.exec(
-        text(f"UPDATE tasks SET {set_clause} WHERE id = :id RETURNING *"),
-        params={**update_data, "id": task_id},
-    ).mappings().first()
-
-    if row is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Task {task_id} not found"
-        )
-
+    session.add(db_task)
     session.commit()
-    return Task(**{**row, "done": bool(row["done"])})
-
+    session.refresh(db_task)
+    return db_task  
 
 @app.delete("/tasks/{task_id}", summary="Delete Task", status_code=status.HTTP_204_NO_CONTENT)
-def delete_task(
-    session: SessionDep,
-    task_id: int = Path(..., gt=0),
-) -> None:
+def delete_task(session: SessionDep, task_id: int = Path(..., gt=0)) -> None:
+    task = session.get(Task, task_id)
+    if not task:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found.")
 
-    deleted = session.exec(
-        text("DELETE FROM tasks WHERE id = :id RETURNING id"),
-        params={"id": task_id},
-    ).mappings().first()
-
-    if deleted is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Task {task_id} doesn't exist"
-        )
-
+    session.delete(task)
     session.commit()
-    return None
 
 
 # ====================================
@@ -188,46 +99,90 @@ def list_tasks(
     done: bool | None = None,
     search: str | None = Query(None, min_length=1),
     limit: int = Query(10, ge=1, le=100),
-    offset: int = Query(0, ge=0),
+    offset: int = Query(0, ge=0)
 ) -> list[Task]:
 
-    sql = "SELECT * FROM tasks"
-    params: dict[str, object] = {}
-
+    query = select(Task)
     if done is not None:
-        sql += " WHERE done = :done"
-        params["done"] = done
-
+        query = query.where(Task.done == done)
     if search is not None:
-        sql += (" AND " if done is not None else " WHERE ") + "title LIKE :search"
-        params["search"] = f"%{search}%"
+        query = query.where(Task.title.icontains(search))
 
-    sql += " LIMIT :limit OFFSET :offset"
-    params["limit"] = limit
-    params["offset"] = offset
-
-    rows = session.exec(text(sql), params=params).mappings().all()
-    return [Task(**{**row, "done": bool(row["done"])}) for row in rows]
-
-
+    query = query.limit(limit).offset(offset)
+    return session.exec(query).all()
 
 @app.get("/stats", summary="Get Task Statistics")
 def get_stats(session: SessionDep) -> dict[str, int]:
-    total = session.exec(text("SELECT COUNT(*) FROM tasks")).one()[0]
-    done = session.exec(text("SELECT COUNT(*) FROM tasks WHERE done")).one()[0]
+    total = session.exec(select(func.count(Task.id))).one()
+    done = session.exec(select(func.count(Task.id)).where(Task.done == True)).one()
     return {"total": total, "done": done, "open": total - done}
-
 
 @app.post("/reset", summary="Restore Default Tasks", response_model=list[Task])
 def reset_tasks(session: SessionDep) -> list[Task]:
-    session.exec(text("DELETE FROM tasks"))
-
-    for task in DEFAULT_TASKS:
-        session.exec(
-            text("INSERT INTO tasks (title, done) VALUES (:title, :done)"),
-            params={"title": task.title, "done": task.done},
-        )
+    session.exec(delete(Task))
+    
+    def_tasks = [Task(title=t.title, done=t.done) for t in DEFAULT_TASKS]
+    session.add_all(def_tasks)
     session.commit()
 
-    rows = session.exec(text("SELECT * FROM tasks ORDER BY id")).mappings().all()
-    return [Task(**{**row, "done": bool(row["done"])}) for row in rows]
+    return session.exec(select(Task).order_by(Task.id)).all()
+
+
+# ====================================
+# Auth Endpoints
+# ====================================
+@app.post("/auth/signup", summary="Create new user account", status_code=status.HTTP_201_CREATED)
+def signup(user_in: UserSignUp):
+    try:
+        response = supabase.auth.sign_up({
+            "email": user_in.email,
+            "password": user_in.password
+        })
+        return response.user
+
+    except AuthApiError as e:
+        logger.warning(f"Error de Supabase Auth: {e.message}")
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=e.message)
+    except Exception as e:
+        logger.error(f"Error inesperado en signup: {str(e)}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Error interno del servidor al procesar el registro."
+        )
+
+@app.post("/auth/login", summary="LogIn", status_code=status.HTTP_200_OK)
+def login(user_credentials: UserLogIn):
+    try:
+        response = supabase.auth.sign_in_with_password({
+            "email": user_credentials.email,
+            "password": user_credentials.password
+        })
+        
+        return {
+            "access_token": response.session.access_token,
+            "refresh_token": response.session.refresh_token
+        }
+
+    except AuthApiError as e:
+        logger.warning(f"Error de Supabase Auth: {e.message}")
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid login credentials."
+        )
+
+@app.get("/protected/profile", summary="Read private profile data", status_code=status.HTTP_200_OK)
+def protected_profile(user = Depends(get_current_user)):
+    return {"user": user}
+
+@app.post("/auth/logout", summary="LogOut", status_code=status.HTTP_204_NO_CONTENT)
+def logout(user = Depends(get_current_user)):
+    supabase.auth.sign_out()
+    return None
+
+@app.get("/protected/dashboard", summary="User Dashboard", status_code=status.HTTP_200_OK)
+def protected_dashboard(user = Depends(get_current_user)):
+    return {
+        "message": "Welcome to your secret dashboard",
+        "user_email": user.email,
+        "user_id": user.id
+    }

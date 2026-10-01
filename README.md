@@ -1,215 +1,124 @@
 # Task Management API
 
 ## What This Is
-A RESTful API built with FastAPI and Python, persisted with PostgreSQL (running in Docker) via SQLModel. Designed with a clean architecture approach, this microservice enforces data validation via Pydantic V2 and features centralized exception handling. It provides a reliable foundation for task tracking, ready for frontend integration.
+
+A RESTful API built with FastAPI and Python, featuring secure authentication via Supabase (JWT) and data persistence with PostgreSQL via SQLModel. Designed with a strict clean architecture approach, this microservice separates concerns into dedicated modules (security, exceptions, core, etc.), enforces data validation via Pydantic V2, and provides a reliable, secure foundation for task tracking.
 
 ## Environment Variables
-Copy the example file and adjust if needed:
 
-```bash
-cp .env.example .env
-```
+Copy the example file and fill in your Supabase credentials:
 
-| Variable | Default (from `.env.example`) | Purpose |
-| :--- | :--- | :--- |
-| `DATABASE_URL` | `postgresql+psycopg://postgres:dev@localhost:5432/tasks` | PostgreSQL connection string |
+`cp .env.example .env`
 
-`.env` is git-ignored — never commit real credentials. When running via Docker Compose you don't need to edit anything: compose injects `DATABASE_URL` pointing at the `db` service (`postgresql+psycopg://postgres:dev@db:5432/tasks`). The `.env` file matters when running the API locally outside Docker.
+| Variable       | Default (from `.env.example`) | Purpose                                             |
+| :------------- | :---------------------------- | :-------------------------------------------------- |
+| `SUPABASE_URL` | `""`                          | Your Supabase Project URL                           |
+| `SUPABASE_KEY` | `""`                          | Your Supabase `anon` / public key                   |
+| `DATABASE_URL` | `postgresql://postgres...`    | PostgreSQL connection string (Supabase DB or local) |
+
+`.env` is git-ignored — never commit real credentials. The application uses `SUPABASE_URL` and `SUPABASE_KEY` for the Identity Provider (Auth) and `DATABASE_URL` for the ORM database connection.
 
 ## How to Install & Run
 
-### 1. Start PostgreSQL in Docker
-The real database runs as its own program in a container. Run Postgres in one command, with a named volume so its data persists:
+### 1. Configure Supabase (Cloud Database & Auth)
 
-```bash
-docker run --name taskdb -e POSTGRES_PASSWORD=dev -e POSTGRES_DB=tasks \
-  -p 5432:5432 -v taskdata:/var/lib/postgresql/data -d postgres:17
-```
+This project relies on Supabase for both PostgreSQL hosting and User Authentication.
 
-This runs the official `postgres:17` image, names the container `taskdb`, sets the password (`dev`) and a database called `tasks`, maps port `5432` to your machine, and mounts a named volume (`taskdata`) for the data so it survives container restarts. The image is pinned to `17` because Postgres 18 changed its data directory layout and rejects this mount.
-
-> The password `dev` is a local development-only secret — real secrets belong in `.env` (which is git-ignored), never in code or READMEs.
-
-Look inside the container:
-
-```bash
-docker ps                       # confirm the container is running
-docker exec -it taskdb psql -U postgres -d tasks   # open a SQL prompt inside the container
-```
-
-Inside `psql`, type `\dt` (list tables — none yet) and then `\q` to quit.
-
-**Checkpoint:** `docker ps` shows a running Postgres container, and `docker exec -it taskdb psql -U postgres -d tasks` opens a SQL prompt. You now have a real database server on `localhost:5432`.
+1. Create a project on [Supabase](https://supabase.com).
+2. Go to **Authentication > Providers > Email** and turn **Off** "Confirm email" to allow instant logins for testing.
+3. Go to **Project Settings > Database** and copy your URI connection string.
+4. Add your URL, Anon Key, and Database URI to your `.env` file.
 
 ### 2. Run the API
+
 One command installs dependencies and starts the server with live reloading:
 
 `uv sync && uvicorn main:app --reload`
 
-*(Or, if you prefer `pip`: `pip install fastapi[standard] sqlmodel psycopg[binary] && uvicorn main:app --reload`.)*
+_(Or, if you prefer `pip`: `pip install fastapi[standard] sqlmodel psycopg[binary] supabase && uvicorn main:app --reload`.)_
 
-The app reads the database connection from the `DATABASE_URL` environment variable (defaults to `postgresql+psycopg://postgres:dev@localhost:5432/tasks`). The server starts instantly at `http://localhost:8000`. On startup the `tasks` table (`id serial primary key, title text, done boolean`) is created if it doesn't exist, and the 3 default example tasks are seeded only if the table is empty — the same first-run rule as before — no manual setup required.
-
-### 3. Alternative: One Command for the Whole Stack
-Build the API image and start both services (`api` + `db`) with Docker Compose:
-
-```bash
-docker compose up --build
-```
-
-- Inside the compose network the app reaches the database by the service name `db`, not `localhost`: `DATABASE_URL=postgresql+psycopg://postgres:dev@db:5432/tasks`.
-- The `db` service uses a healthcheck (`pg_isready`), so the API waits until Postgres is ready before starting.
-- Data persists in the named volume `taskdata` across `docker compose down` / `up`.
-- If the hand-run container from Step 1 is still up, stop it first (`docker stop taskdb`) so port 5432 is free.
+The app reads the credentials from `.env`. The server starts instantly at `http://localhost:8000`. On startup, the `tasks` table is automatically created if it doesn't exist, and the 3 default example tasks are seeded only if the table is empty.
 
 ## API Endpoints
 
-| Method | Endpoint | Summary |
-| :--- | :--- | :--- |
-| **GET** | `/` | Get API Metadata |
-| **GET** | `/health` | Server Health Check |
-| **GET** | `/tasks` | List Tasks (filters: `done`, `search`; pagination: `limit`, `offset`) |
-| **GET** | `/tasks/{task_id}` | Retrieve a Specific Task |
-| **POST** | `/tasks` | Create a New Task |
-| **PUT** | `/tasks/{task_id}` | Partially Update a Task |
-| **DELETE**| `/tasks/{task_id}` | Delete a Task |
-| **GET** | `/stats` | Get Task Statistics (`total`, `done`, `open`) |
-| **POST** | `/reset` | Restore the 3 Default Example Tasks |
+### Public Routes
+
+| Method  | Endpoint           | Summary                                                               |
+| :------ | :----------------- | :-------------------------------------------------------------------- |
+| **GET** | `/`                | Get API Metadata                                                      |
+| **GET** | `/health`          | Server Health Check                                                   |
+| **GET** | `/tasks`           | List Tasks (filters: `done`, `search`; pagination: `limit`, `offset`) |
+| **GET** | `/tasks/{task_id}` | Retrieve a Specific Task                                              |
+| **GET** | `/stats`           | Get Task Statistics (`total`, `done`, `open`)                         |
+
+### Task Management (CRUD)
+
+| Method     | Endpoint           | Summary                             |
+| :--------- | :----------------- | :---------------------------------- |
+| **POST**   | `/tasks`           | Create a New Task                   |
+| **PUT**    | `/tasks/{task_id}` | Partially Update a Task             |
+| **DELETE** | `/tasks/{task_id}` | Delete a Task                       |
+| **POST**   | `/reset`           | Restore the 3 Default Example Tasks |
+
+### Authentication & Security
+
+| Method   | Endpoint               | Summary                                 | Protection    |
+| :------- | :--------------------- | :-------------------------------------- | :------------ |
+| **POST** | `/auth/signup`         | Create a new user account               | Public        |
+| **POST** | `/auth/login`          | Authenticate and retrieve JWT tokens    | Public        |
+| **POST** | `/auth/logout`         | Invalidate current session              | **Protected** |
+| **GET**  | `/protected/profile`   | Read private profile data from Supabase | **Protected** |
+| **GET**  | `/protected/dashboard` | Access user-specific dashboard data     | **Protected** |
 
 ## Updates & Changes
 
-### Search & Filtering
-`GET /tasks` now supports combined filtering and word search (case-insensitive) on the task `title`:
+### Authentication & Authorization (New)
 
-```bash
-curl 'http://localhost:8000/tasks?search=endpoint'
-curl 'http://localhost:8000/tasks?done=true'
-curl 'http://localhost:8000/tasks?search=your&done=true'
-```
+The API now features a robust authentication flow using Supabase Auth.
 
-### Pagination
-`GET /tasks` accepts `limit` (default 10, max 100) and `offset` (default 0):
+- **JWT Protection:** Protected routes require a valid JSON Web Token passed in the `Authorization: Bearer <token>` header.
+- **Middleware:** A reusable dependency (`get_current_user` using `HTTPBearer`) intercepts requests, verifies tokens with Supabase, and automatically rejects unauthorized access with a `401 Unauthorized` status.
 
-```bash
-curl 'http://localhost:8000/tasks?limit=2&offset=2'
-```
+### Clean Architecture Modularization (New)
 
-### Statistics
-`GET /stats` returns counts computed from the PostgreSQL database:
+The codebase has been refactored from a monolithic `main.py` into a highly scalable, production-ready structure:
 
-```json
-{"total": 7, "done": 3, "open": 4}
-```
+- `main.py` — Application router and endpoint assembly.
+- `core.py` — Application lifecycle (`lifespan`) and database seeding logic.
+- `security.py` — Centralized authentication logic and middleware guard.
+- `exceptions.py` — Custom global exception handlers preventing data leakage and standardizing error formats.
+- `database.py` — PostgreSQL engine and Supabase client singleton initialization.
+- `models.py` / `schemas.py` — SQLModel table definitions and Pydantic validation DTOs.
 
-### Reset
-`POST /reset` wipes the PostgreSQL database and restores the 3 default example tasks:
+### Search, Filtering & Pagination
 
-```bash
-curl -X 'POST' 'http://localhost:8000/reset'
-```
-
-### Why PostgreSQL in Docker?
-- **A real database server**: the data lives in Postgres running on `localhost:5432` (Docker container `taskdb`), not just a file.
-- **Persists across restarts**: a named volume (`taskdata`) keeps the data even if the container is removed.
-- **Same first-run rule**: the `tasks` table is created if missing and seeded with the 3 default tasks only when empty.
-- **Zero manual provisioning**: `uv sync && uvicorn main:app --reload` + the Postgres container from Step 1 is all you need — no manual setup.
+`GET /tasks` supports combined filtering and word search (case-insensitive) on the task `title`:
+`curl 'http://localhost:8000/tasks?search=endpoint&done=true&limit=5'`
 
 ### API Improvements
-- **Response models**: endpoints now declare Pydantic response models (`Task`), so the OpenAPI schema (`/docs`) documents the exact response shape.
-- **Consistent error format**: all errors (including 422 validation errors) now return `{"error": "..."}` via centralized exception handlers.
-- **`Location` header**: `POST /tasks` returns `201 Created` with a `Location: /tasks/{id}` header pointing to the new resource.
-- **Input validation**: task titles enforce `min_length=1` and `max_length=100`; unknown body fields are rejected (`extra='forbid'`).
-- **Typed annotations**: all handlers use explicit return types and modern `str | None` syntax.
-- **Module logger**: centralized logging uses a module-level logger instead of the root logger.
 
-### Project Layout
-- `main.py` — FastAPI app, routes, exception handlers
-- `models.py` — SQLModel `Task` table definition
-- `database.py` — PostgreSQL engine (from `DATABASE_URL`), session dependency, table creation
-- `schemas.py` — Pydantic request/response DTOs (`TaskCreate`, `TaskUpdate`)
-- `Dockerfile` — API image (python:3.12-slim + uvicorn on port 8000)
-- `compose.yaml` — full stack in one command: `api` + `db` (postgres:17) with healthcheck and named volume
-- `.dockerignore` — keeps secrets (`.env`) and local files out of the image
+- **Consistent error format:** All errors (including 422 validation errors) return a predictable `{"error": "..."}` format via centralized exception handlers.
+- **`Location` header:** `POST /tasks` returns `201 Created` with a `Location: /tasks/{id}` header pointing to the new resource.
+- **Input validation:** Task titles enforce `min_length=1` and `max_length=100`; unknown body fields are rejected (`extra='forbid'`).
 
-### Persistence
-Data is stored in PostgreSQL in the `tasks` database, in a single table named **`tasks`** (`id serial primary key, title text, done boolean` — the model sets `__tablename__ = "tasks"` explicitly). The connection string comes from the `DATABASE_URL` env var. The table is created automatically on startup via `create_all()` (only if it doesn't exist), and the 3 default example tasks are seeded if the table is empty.
+## Example Requests
 
-The Postgres data lives in the named Docker volume `taskdata`, so it survives container restarts. Reset the data anytime with `POST /reset`.
+**1. Create a New User:**
+`curl -i -X POST http://localhost:8000/auth/signup -H "Content-Type: application/json" -d '{"email":"test@example.com","password": "password123"}'`
 
-### The data in the database
-`psql` inside the `db` container shows the table and its rows:
+**2. Login to get Access Token:**
+`curl -i -X POST http://localhost:8000/auth/login -H "Content-Type: application/json" -d '{"email":"test@example.com","password": "password123"}'`
 
-```bash
-docker compose exec db psql -U postgres -d tasks -c '\dt' -c 'SELECT id, title, done FROM tasks ORDER BY id;'
-```
+**3. Access a Protected Route (Requires Token):**
+`curl -i -X GET http://localhost:8000/protected/profile -H "Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5c..."`
 
-![Tasks table in PostgreSQL](./assets/db_screenshot.png)
+## Interactive Documentation (Swagger UI)
 
-> Note: `create_all()` only creates missing tables — it never drops or renames old ones. If you previously ran a version without the explicit `__tablename__`, an orphaned `task` table may exist in your database; it is unused and can be removed with `DROP TABLE task;`.
-
-## Example Request & Output
-Creating a new task featuring strict whitespace sanitization and validation.
-
-**Command:**
-```bash
-curl -i -X 'POST' \
-  'http://localhost:8000/tasks' \
-  -H 'accept: application/json' \
-  -H 'Content-Type: application/json' \
-  -d '{
-  "title": "Design microservices architecture"
-}
-```
-
-Output:
-
-```HTTP
-HTTP/1.1 201 Created
-server: uvicorn
-content-length: 66
-content-type: application/json
-
-{"id":4,"title":"Design microservices architecture","done":false}
-```
-
-## Troubleshooting
-
-### Container is running but the API can't connect
-You'll see a connection-refused error on startup. Check the container is up (`docker ps`) and the port is mapped:
-
-```bash
-docker ps
-docker exec taskdb pg_isready -h localhost -p 5432
-```
-
-With Docker Compose, check both services instead:
-
-```bash
-docker compose ps
-docker compose exec db pg_isready -U postgres
-```
-
-If `DATABASE_URL` is set in your environment (or `.env`), make sure the host, port, user, password and database name match the container (`postgres:dev@localhost:5432/tasks`, or `db` as host inside the compose network).
-
-### Reset PostgreSQL data
-To wipe the database and start fresh, drop and recreate the container and its volume:
-
-```bash
-docker rm -f taskdb
-docker volume rm taskdata
-```
-
-With Docker Compose (the volume is named `<project>_taskdata`, e.g. `crud_taskdata`):
-
-```bash
-docker compose down
-docker volume rm crud_taskdata
-docker compose up --build
-```
-
-Then re-run the `docker run` command from Step 1 if you use the manual flow. The API seeds the 3 default tasks again on its next startup (or reset anytime with `POST /reset`).
-
-## Interactive Documentation
 Navigate to `/docs` in your browser to interact with the endpoints via the OpenAPI schema.
 
-![Swagger Docs](./assets/swagger_screenshot.png)
+**Security Padlocks:**
+Because the API uses `HTTPBearer`, Swagger UI automatically provides an **"Authorize"** button at the top right.
+
+1. Log in via the `/auth/login` endpoint and copy the `access_token`.
+2. Click **Authorize** and paste the token.
+3. All endpoints with a padlock icon (e.g., `/protected/dashboard`) are now unlocked and can be tested directly from the browser without manually adding headers.
