@@ -1,22 +1,26 @@
-# Task Management API
+# Task Management & AI Enrichment API
 
 ## What This Is
 
-A RESTful API built with FastAPI and Python, featuring secure authentication via Supabase (JWT) and data persistence with PostgreSQL via SQLModel. Designed with a strict clean architecture approach, this microservice separates concerns into dedicated modules (security, exceptions, core, etc.), enforces data validation via Pydantic V2, and provides a reliable, secure foundation for task tracking.
+A RESTful API built with FastAPI and Python, featuring secure authentication via Supabase (JWT), data persistence with PostgreSQL via SQLModel, and a local LLM enrichment endpoint powered by Ollama. Designed with a clean, modular architecture using `APIRouter`, this microservice separates concerns into dedicated modules (routes, security, exceptions, core, LLM), enforces strict data validation via Pydantic V2, and provides a reliable foundation for task tracking and structured text classification.
 
 ## Environment Variables
 
-Copy the example file and fill in your Supabase credentials:
+Copy the example file and fill in your Supabase and local LLM credentials:
 
 `cp .env.example .env`
 
-| Variable       | Default (from `.env.example`) | Purpose                                             |
-| :------------- | :---------------------------- | :-------------------------------------------------- |
-| `SUPABASE_URL` | `""`                          | Your Supabase Project URL                           |
-| `SUPABASE_KEY` | `""`                          | Your Supabase `anon` / public key                   |
-| `DATABASE_URL` | `postgresql://postgres...`    | PostgreSQL connection string (Supabase DB or local) |
+| Variable       | Default (from `.env.example`) | Purpose                                                         |
+| :------------- | :---------------------------- | :-------------------------------------------------------------- |
+| `SUPABASE_URL` | `""`                          | Your Supabase Project URL                                       |
+| `SUPABASE_KEY` | `""`                          | Your Supabase `anon` / public key                               |
+| `DATABASE_URL` | `postgresql://postgres...`    | PostgreSQL connection string (Supabase DB or local)             |
+| `LLM_BASE_URL` | `http://localhost:11434/v1/`  | OpenAI-compatible base URL for local Ollama server              |
+| `LLM_API_KEY`  | `ollama`                      | API key placeholder required by the OpenAI client               |
+| `LLM_MODEL`    | `gemma3:1b`                   | Local LLM model used by the `/enrich` endpoint                  |
+| `LLM_STUB`     | `0`                           | Set to `1` to return a static stub response without calling LLM |
 
-`.env` is git-ignored — never commit real credentials. The application uses `SUPABASE_URL` and `SUPABASE_KEY` for the Identity Provider (Auth) and `DATABASE_URL` for the ORM database connection.
+`.env` is git-ignored — never commit real credentials. The application uses `SUPABASE_URL` and `SUPABASE_KEY` for Auth, `DATABASE_URL` for the ORM database connection, and `LLM_*` variables for the AI enrichment service.
 
 ## How to Install & Run
 
@@ -29,15 +33,25 @@ This project relies on Supabase for both PostgreSQL hosting and User Authenticat
 3. Go to **Project Settings > Database** and copy your URI connection string.
 4. Add your URL, Anon Key, and Database URI to your `.env` file.
 
-### 2. Run the API
+### 2. Configure Ollama (Local LLM)
 
-One command installs dependencies and starts the server with live reloading:
+Install [Ollama](https://ollama.com) and pull the local model used for book enrichment:
+
+`ollama run gemma3:1b`
+
+### 3. Run the API
+
+Install dependencies and start the server with live reloading:
 
 `uv sync && uvicorn main:app --reload`
 
-_(Or, if you prefer `pip`: `pip install fastapi[standard] sqlmodel psycopg[binary] supabase && uvicorn main:app --reload`.)_
+_(Or, if you prefer `pip`: `pip install fastapi[standard] sqlmodel psycopg[binary] supabase openai python-dotenv && uvicorn main:app --reload`.)_
 
-The app reads the credentials from `.env`. The server starts instantly at `http://localhost:8000`. On startup, the `tasks` table is automatically created if it doesn't exist, and the 3 default example tasks are seeded only if the table is empty.
+To test the `/enrich` endpoint without invoking the LLM (Stub Mode):
+
+`LLM_STUB=1 uvicorn main:app --reload`
+
+The server starts at `http://localhost:8000`. On startup, the `tasks` table is automatically created if it doesn't exist, and the 3 default example tasks are seeded only if the table is empty.
 
 ## API Endpoints
 
@@ -70,20 +84,34 @@ The app reads the credentials from `.env`. The server starts instantly at `http:
 | **GET**  | `/protected/profile`   | Read private profile data from Supabase | **Protected** |
 | **GET**  | `/protected/dashboard` | Access user-specific dashboard data     | **Protected** |
 
+### AI Enrichment
+
+| Method   | Endpoint  | Summary                                                                 | Protection |
+| :------- | :-------- | :---------------------------------------------------------------------- | :--------- |
+| **POST** | `/enrich` | Classify and summarize raw book data (`title`, `description`) into JSON | Public     |
+
 ## Updates & Changes
 
-### Authentication & Authorization (New)
+### AI Enrichment Endpoint & Stub Mode (New)
 
-The API now features a robust authentication flow using Supabase Auth.
+- **Strict Input/Output Contract:** Defined Pydantic V2 schemas (`EnrichmentRequest`, `EnrichmentResponse`) with closed `Enum` lists (`CategoryEnum`, `QualityFlagEnum`) to guarantee predictable outputs before integrating the model.
+- **Stub Mode (`LLM_STUB=1`):** Returns a static, schema-compliant JSON response instantly for fast local testing without calling Ollama.
+- **Router Modularization:** Separated domain endpoints into dedicated `APIRouter` modules (`routes/tasks.py`, `routes/enrich.py`) registered centrally in `main.py`.
+
+### Authentication & Authorization
+
+The API features a robust authentication flow using Supabase Auth:
 
 - **JWT Protection:** Protected routes require a valid JSON Web Token passed in the `Authorization: Bearer <token>` header.
 - **Middleware:** A reusable dependency (`get_current_user` using `HTTPBearer`) intercepts requests, verifies tokens with Supabase, and automatically rejects unauthorized access with a `401 Unauthorized` status.
 
-### Clean Architecture Modularization (New)
+### Clean Architecture Modularization
 
-The codebase has been refactored from a monolithic `main.py` into a highly scalable, production-ready structure:
+The codebase is organized into a scalable, modular structure:
 
-- `main.py` — Application router and endpoint assembly.
+- `main.py` — Application initialization, global `/health` route, and `APIRouter` assembly.
+- `routes/` — Domain-specific routers (`tasks.py`, `enrich.py`).
+- `llm/` — LLM schemas (`schema.py`) and connectivity scripts.
 - `core.py` — Application lifecycle (`lifespan`) and database seeding logic.
 - `security.py` — Centralized authentication logic and middleware guard.
 - `exceptions.py` — Custom global exception handlers preventing data leakage and standardizing error formats.
@@ -103,6 +131,8 @@ The codebase has been refactored from a monolithic `main.py` into a highly scala
 
 ## Example Requests
 
+### Authentication
+
 **1. Create a New User:**
 `curl -i -X POST http://localhost:8000/auth/signup -H "Content-Type: application/json" -d '{"email":"test@example.com","password": "password123"}'`
 
@@ -111,6 +141,14 @@ The codebase has been refactored from a monolithic `main.py` into a highly scala
 
 **3. Access a Protected Route (Requires Token):**
 `curl -i -X GET http://localhost:8000/protected/profile -H "Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5c..."`
+
+### AI Enrichment (Stage 1 — Stub Mode)
+
+**4. Valid Enrichment Request (`200 OK`):**
+`curl -X POST http://127.0.0.1:8000/enrich -H "Content-Type: application/json" -d '{"title": "Clean Code", "description": "A handbook of agile software craftsmanship."}'`
+
+**5. Invalid Enrichment Request — Missing `description` (`422 Unprocessable Entity`):**
+`curl -i -X POST http://127.0.0.1:8000/enrich -H "Content-Type: application/json" -d '{"title": "Clean Code"}'`
 
 ## Interactive Documentation (Swagger UI)
 
