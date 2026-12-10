@@ -34,3 +34,29 @@ def log_to_quarantine(title: str, raw_output: str, error_detail: str) -> None:
     }
     with QUARANTINE_FILE.open("a", encoding="utf-8") as f:
         f.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+
+METRICS_FILE = BASE_DIR / "logs" / "llm_calls.jsonl"
+
+
+def log_llm_metrics(
+    status: str,
+    model: str,
+    latency_ms: float,
+    prompt_tokens: int,
+    completion_tokens: int,
+    repaired: bool = False,
+) -> None:
+    """Registra latencia, tokens y estado de cada llamada en formato JSONL."""
+    METRICS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    record = {
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "status": status,
+        "model": model,
+        "latency_ms": latency_ms,
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "repaired": repaired,
+    }
+    with METRICS_FILE.open("a", encoding="utf-8") as f:
+        f.write(json.dumps(record, ensure_ascii=False) + "\n")
