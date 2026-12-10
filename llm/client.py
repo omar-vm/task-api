@@ -9,7 +9,9 @@ from openai import OpenAI
 load_dotenv()
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-PROMPT_PATH = BASE_DIR / "prompts" / "enrich-v1.md"
+#PROMPT_PATH = BASE_DIR / "prompts" / "enrich-v1.md"
+PROMPT_PATH = BASE_DIR / "prompts" / "enrich-v2.md"
+
 
 
 @dataclass
